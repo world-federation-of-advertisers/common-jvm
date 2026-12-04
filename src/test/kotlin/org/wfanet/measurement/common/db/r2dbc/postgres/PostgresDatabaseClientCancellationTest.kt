@@ -1,0 +1,95 @@
+/*
+ * Copyright 2026 The Cross-Media Measurement Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.wfanet.measurement.common.db.r2dbc.postgres
+
+import com.google.common.truth.Truth.assertThat
+import io.r2dbc.spi.Connection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
+import org.wfanet.measurement.common.db.r2dbc.DatabaseClient
+import org.wfanet.measurement.common.db.r2dbc.ReadContext
+import org.wfanet.measurement.common.db.r2dbc.boundStatement
+import reactor.core.publisher.Mono
+import reactor.core.publisher.MonoSink
+
+class PostgresDatabaseClientCancellationTest {
+  @Test
+  fun `read transaction close finishes after cancellation`(): Unit = runBlocking {
+    verifyClose { it.readTransaction() }
+  }
+
+  @Test
+  fun `read-write transaction close finishes after cancellation`(): Unit = runBlocking {
+    verifyClose { it.readWriteTransaction() }
+  }
+
+  @Test
+  fun `single-use context close finishes after cancellation`(): Unit = runBlocking {
+    verifyClose { it.singleUse() }
+  }
+
+  private suspend fun verifyClose(createContext: suspend (DatabaseClient) -> ReadContext) {
+    val connection = mock<Connection>()
+    val closing = CompletableDeferred<MonoSink<Void>>()
+    var closed = false
+    whenever(connection.close())
+      .thenReturn(Mono.create<Void> { closing.complete(it) }.doOnSuccess { closed = true })
+    val context = createContext(PostgresDatabaseClient { connection })
+    kotlinx.coroutines.coroutineScope {
+      val request = launch { context.close() }
+      // Cancel after close has subscribed and is suspended; this must not cancel the publisher.
+      val close = withTimeout(5_000) { closing.await() }
+      request.cancel()
+      close.success()
+      request.cancelAndJoin()
+      assertThat(request.isCancelled).isTrue()
+      assertThat(closed).isTrue()
+    }
+  }
+
+  @Test
+  fun `cancelling transaction startup finishes connection cleanup`(): Unit = runBlocking {
+    val connection = mock<Connection>()
+    whenever(connection.isAutoCommit).thenReturn(true)
+    val beginning = CompletableDeferred<Unit>()
+    whenever(connection.beginTransaction(any()))
+      .thenReturn(Mono.create<Void> { beginning.complete(Unit) })
+    val closing = CompletableDeferred<MonoSink<Void>>()
+    var closed = false
+    whenever(connection.close())
+      .thenReturn(
+        Mono.create<Void> { closing.complete(it) }.doOnSuccess { closed = true },
+        Mono.empty<Void>(),
+      )
+    val client = PostgresDatabaseClient { connection }
+    val request = launch { client.singleUse().executeQuery(boundStatement("SELECT 1")) }
+    withTimeout(5_000) { beginning.await() }
+    request.cancel()
+    val close = withTimeout(5_000) { closing.await() }
+    close.success()
+    request.cancelAndJoin()
+    assertThat(request.isCancelled).isTrue()
+    assertThat(closed).isTrue()
+  }
+}

@@ -20,8 +20,10 @@ import io.r2dbc.spi.Connection
 import io.r2dbc.spi.Result
 import io.r2dbc.spi.Row
 import io.r2dbc.spi.TransactionDefinition
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.reactive.awaitSingle
+import kotlinx.coroutines.withContext
 
 /**
  * A transaction context for reading.
@@ -37,7 +39,7 @@ interface ReadContext {
    */
   suspend fun executeQuery(query: BoundStatement): QueryResult
 
-  /** Closes the underlying [Connection]. */
+  /** Closes the underlying [Connection], completing cleanup even if the caller is cancelled. */
   suspend fun close()
 
   /**
@@ -62,7 +64,9 @@ protected constructor(
   }
 
   override suspend fun close() {
-    connection.close().awaitFirstOrNull()
+    // Returning an acquired connection is cleanup, not cancellable request work. Cancelling the
+    // close publisher can leave a pooled connection borrowed after the request has finished.
+    withContext(NonCancellable) { connection.close().awaitFirstOrNull() }
   }
 
   override suspend fun rollback() {
@@ -89,7 +93,8 @@ protected constructor(
       try {
         connection.beginTransaction(definition).awaitFirstOrNull()
       } catch (e: Exception) {
-        connection.close().awaitFirstOrNull()
+        // No context exists yet to own cleanup if beginning the transaction fails or is cancelled.
+        withContext(NonCancellable) { connection.close().awaitFirstOrNull() }
         throw e
       }
     }
