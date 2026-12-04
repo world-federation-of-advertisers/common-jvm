@@ -78,7 +78,10 @@ class PostgresDatabaseClientCancellationTest {
     val closing = CompletableDeferred<MonoSink<Void>>()
     var closed = false
     whenever(connection.close())
-      .thenReturn(Mono.create<Void> { closing.complete(it) }.doOnSuccess { closed = true })
+      .thenReturn(
+        Mono.create<Void> { closing.complete(it) }.doOnSuccess { closed = true },
+        Mono.empty<Void>(),
+      )
     val client = PostgresDatabaseClient { connection }
     val request = launch { client.singleUse().executeQuery(boundStatement("SELECT 1")) }
     withTimeout(5_000) { beginning.await() }
