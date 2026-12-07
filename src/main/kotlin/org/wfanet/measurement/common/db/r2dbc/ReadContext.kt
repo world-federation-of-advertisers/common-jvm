@@ -90,13 +90,9 @@ protected constructor(
     }
 
     suspend fun beginTransaction(connection: Connection, definition: TransactionDefinition) {
-      try {
-        connection.beginTransaction(definition).awaitFirstOrNull()
-      } catch (e: Exception) {
-        // No context exists yet to own cleanup if beginning the transaction fails or is cancelled.
-        withContext(NonCancellable) { connection.close().awaitFirstOrNull() }
-        throw e
-      }
+      // The context already owns the connection. Its caller closes it on failure or
+      // cancellation; closing here as well can release a pooled connection twice.
+      connection.beginTransaction(definition).awaitFirstOrNull()
     }
   }
 }

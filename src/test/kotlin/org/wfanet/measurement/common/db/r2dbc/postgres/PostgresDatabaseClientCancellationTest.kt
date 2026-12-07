@@ -26,6 +26,8 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.wfanet.measurement.common.db.r2dbc.DatabaseClient
 import org.wfanet.measurement.common.db.r2dbc.ReadContext
@@ -80,7 +82,7 @@ class PostgresDatabaseClientCancellationTest {
     whenever(connection.close())
       .thenReturn(
         Mono.create<Void> { closing.complete(it) }.doOnSuccess { closed = true },
-        Mono.empty<Void>(),
+        Mono.error(IllegalStateException("Connection closed twice")),
       )
     val client = PostgresDatabaseClient { connection }
     val request = launch { client.singleUse().executeQuery(boundStatement("SELECT 1")) }
@@ -91,5 +93,28 @@ class PostgresDatabaseClientCancellationTest {
     request.cancelAndJoin()
     assertThat(request.isCancelled).isTrue()
     assertThat(closed).isTrue()
+    verify(connection, times(1)).close()
   }
+
+  @Test
+  fun `failed transaction startup closes once and preserves the original error`(): Unit =
+    runBlocking {
+      val connection = mock<Connection>()
+      whenever(connection.isAutoCommit).thenReturn(true)
+      val failure = IllegalStateException("BEGIN failed")
+      whenever(connection.beginTransaction(any())).thenReturn(Mono.error(failure))
+      whenever(connection.close())
+        .thenReturn(Mono.empty(), Mono.error(IllegalStateException("Connection closed twice")))
+      val client = PostgresDatabaseClient { connection }
+
+      val error =
+        runCatching { client.singleUse().executeQuery(boundStatement("SELECT 1")) }
+          .exceptionOrNull()
+
+      // Coroutine stack-trace recovery can copy the exception; its root cause
+      // must still be the BEGIN failure, not a duplicate-close error.
+      assertThat(error).hasMessageThat().isEqualTo(failure.message)
+      assertThat(generateSequence(error) { it.cause }.last()).isSameInstanceAs(failure)
+      verify(connection, times(1)).close()
+    }
 }
