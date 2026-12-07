@@ -20,8 +20,12 @@ import io.r2dbc.spi.Connection
 import io.r2dbc.spi.Result
 import io.r2dbc.spi.Row
 import io.r2dbc.spi.TransactionDefinition
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.reactive.awaitSingle
+import kotlinx.coroutines.withContext
 
 /**
  * A transaction context for reading.
@@ -37,7 +41,7 @@ interface ReadContext {
    */
   suspend fun executeQuery(query: BoundStatement): QueryResult
 
-  /** Closes the underlying [Connection]. */
+  /** Closes the underlying [Connection], completing cleanup even if the caller is cancelled. */
   suspend fun close()
 
   /**
@@ -62,7 +66,9 @@ protected constructor(
   }
 
   override suspend fun close() {
-    connection.close().awaitFirstOrNull()
+    // Returning an acquired connection is cleanup, not cancellable request work. Cancelling the
+    // close publisher can leave a pooled connection borrowed after the request has finished.
+    withContext(NonCancellable) { connection.close().awaitFirstOrNull() }
   }
 
   override suspend fun rollback() {
@@ -77,6 +83,7 @@ protected constructor(
     if (connection.isAutoCommit) {
       beginTransaction(connection, transactionDefinition)
     }
+    currentCoroutineContext().ensureActive()
     return block()
   }
 
@@ -86,12 +93,16 @@ protected constructor(
     }
 
     suspend fun beginTransaction(connection: Connection, definition: TransactionDefinition) {
-      try {
-        connection.beginTransaction(definition).awaitFirstOrNull()
-      } catch (e: Exception) {
-        connection.close().awaitFirstOrNull()
-        throw e
-      }
+      currentCoroutineContext().ensureActive()
+      // PostgreSQL may have begun the transaction before the driver receives its acknowledgement.
+      // Cancelling BEGIN in that window can leave the driver's cached state at auto-commit, causing
+      // pool cleanup to skip rollback and give the next borrower an open read-only transaction.
+      // Finish startup so cleanup sees the actual transaction state. Only BEGIN is protected: the
+      // query remains cancellable, and cancellation is checked before any query or DML executes.
+      // Cancellation here can wait for the database reply; there is no separate startup timeout.
+      withContext(NonCancellable) { connection.beginTransaction(definition).awaitFirstOrNull() }
+      // The context owns cleanup on failure or cancellation; closing here too can release twice.
+      currentCoroutineContext().ensureActive()
     }
   }
 }
@@ -105,7 +116,11 @@ private constructor(connection: Connection, transactionDefinition: TransactionDe
       try {
         executeInTransaction { query.toStatement(connection).execute().awaitSingle() }
       } catch (e: Exception) {
-        close()
+        try {
+          close()
+        } catch (closeError: Throwable) {
+          e.addSuppressed(closeError)
+        }
         throw e
       }
     return SingleUseQueryResult(result, ::close)
