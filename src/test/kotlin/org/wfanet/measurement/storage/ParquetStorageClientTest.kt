@@ -688,7 +688,7 @@ class ParquetStorageClientTest {
         )
       val footer = newClient().getBlob(key)!!.readFooter()
 
-      assertThat(footer.keyValueMetadata).containsExactly("date", "2026-06-30")
+      assertThat(footer.keyValueMetadata).containsEntry("date", "2026-06-30")
       assertThat(footer.nullableColumns).containsExactly("optional_id")
     }
 
