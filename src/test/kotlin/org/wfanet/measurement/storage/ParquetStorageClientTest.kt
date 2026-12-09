@@ -664,6 +664,34 @@ class ParquetStorageClientTest {
     assertThat(outRows.last()).containsExactly("n", 199L, "s", "row-199")
   }
 
+  @Test
+  fun `readFooter distinguishes required and nullable columns without decoding values`(): Unit =
+    runBlocking {
+      val schema =
+        MessageTypeParser.parseMessageType(
+          """
+          message Row {
+            required binary required_id (STRING);
+            optional int64 optional_id;
+          }
+          """
+            .trimIndent()
+        )
+      val key =
+        writeParquetBlob(
+          "footer.parquet",
+          schema,
+          listOf(groupOf(schema) { add("required_id", "") }),
+          null,
+          mapOf("date" to "2026-06-30"),
+          null,
+        )
+      val footer = newClient().getBlob(key)!!.readFooter()
+
+      assertThat(footer.keyValueMetadata).containsExactly("date", "2026-06-30")
+      assertThat(footer.nullableColumns).containsExactly("optional_id")
+    }
+
   // ===== PME paths (native parquet-mr key tools, bridged to Tink) =====
 
   @Test
@@ -722,7 +750,9 @@ class ParquetStorageClientTest {
     newEncryptingClient(conf, fakeKms(kekUri)).writeBlob("enc.parquet", flowOf(encRow()))
 
     // Plaintext footer stays readable without keys.
-    assertThat(newClient().getBlob("enc.parquet")!!.readKeyValueMetadata()).isNotNull()
+    val blob = newClient().getBlob("enc.parquet")!!
+    assertThat(blob.readKeyValueMetadata()).isNotNull()
+    assertThat(blob.readFooter().nullableColumns).containsExactly("id", "name")
   }
 
   @Test

@@ -191,6 +191,12 @@ class ParquetStorageClient(
   // (must end in "/" for URI.relativize to treat it as a directory).
   private val rootUri: URI = URI.create(qualifiedRoot.toUri().toString().trimEnd('/') + "/")
 
+  /** File-level metadata and the names of top-level columns declared OPTIONAL. */
+  data class ParquetFooter(
+    val keyValueMetadata: Map<String, String>,
+    val nullableColumns: Set<String>,
+  )
+
   /** A [StorageClient.Blob] that exposes parquet-aware reads. */
   interface ParquetBlob : StorageClient.Blob {
     /**
@@ -228,6 +234,12 @@ class ParquetStorageClient(
      * Throws [IllegalStateException] if the file is a PME `ENCRYPTED_FOOTER` blob (not supported).
      */
     suspend fun readKeyValueMetadata(): Map<String, String>
+
+    /**
+     * Reads key-value metadata and declared column nullability in one footer read. Works without
+     * decrypting columns when the file uses a plaintext footer.
+     */
+    suspend fun readFooter(): ParquetFooter
 
     /**
      * The file's parquet schema as a map of column name to the [ParquetValue.KindCase] that
@@ -400,7 +412,21 @@ class ParquetStorageClient(
     }
 
     override suspend fun readKeyValueMetadata(): Map<String, String> =
-      withContext(parquetContext) { readFooterKeyValueMetadata(path) }
+      withContext(parquetContext) { readFooterFileMetaData(path).toKeyValueMetadata() }
+
+    override suspend fun readFooter(): ParquetFooter =
+      withContext(parquetContext) {
+        val metadata = readFooterFileMetaData(path)
+        val schema = ParquetMetadataConverter().fromParquetMetadata(metadata).fileMetaData.schema
+        ParquetFooter(
+          keyValueMetadata = metadata.toKeyValueMetadata(),
+          nullableColumns =
+            schema.fields
+              .filter { it.isRepetition(Type.Repetition.OPTIONAL) }
+              .map { it.name }
+              .toSet(),
+        )
+      }
 
     override suspend fun readSchema(): Map<String, ParquetValue.KindCase> =
       withContext(parquetContext) { readFooterSchema(path) }
@@ -797,8 +823,8 @@ class ParquetStorageClient(
    * The footer's key-value metadata (the inverse of [writeBlob]'s `keyValueMetadata`). Empty when
    * the file carries none.
    */
-  private fun readFooterKeyValueMetadata(path: Path): Map<String, String> {
-    val kv = readFooterFileMetaData(path).key_value_metadata ?: return emptyMap()
+  private fun org.apache.parquet.format.FileMetaData.toKeyValueMetadata(): Map<String, String> {
+    val kv = key_value_metadata ?: return emptyMap()
     return kv.associate { it.key to (it.value ?: "") }
   }
 
