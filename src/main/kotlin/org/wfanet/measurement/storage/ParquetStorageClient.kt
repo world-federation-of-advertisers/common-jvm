@@ -192,11 +192,13 @@ class ParquetStorageClient(
   // (must end in "/" for URI.relativize to treat it as a directory).
   private val rootUri: URI = URI.create(qualifiedRoot.toUri().toString().trimEnd('/') + "/")
 
-  /** File-level metadata and the names of top-level columns declared OPTIONAL. */
-  data class ParquetFooter(
-    val keyValueMetadata: Map<String, String>,
-    val nullableColumns: Set<String>,
-  )
+  /** File-level metadata and the declared Parquet schema, including logical annotations. */
+  data class ParquetFooter(val keyValueMetadata: Map<String, String>, val schema: MessageType) {
+    /** The names of top-level columns declared OPTIONAL. */
+    val nullableColumns: Set<String>
+      get() =
+        schema.fields.filter { it.isRepetition(Type.Repetition.OPTIONAL) }.map { it.name }.toSet()
+  }
 
   /** A [StorageClient.Blob] that exposes parquet-aware reads. */
   interface ParquetBlob : StorageClient.Blob {
@@ -237,8 +239,9 @@ class ParquetStorageClient(
     suspend fun readKeyValueMetadata(): Map<String, String>
 
     /**
-     * Reads key-value metadata and declared column nullability in one footer read. Works without
-     * decrypting columns when the file uses a plaintext footer.
+     * Reads key-value metadata and the declared schema in one footer read. Works without decrypting
+     * columns when the file uses a plaintext footer. Callers can inspect the schema to distinguish
+     * logical types that [readRows] maps to the same [ParquetValue.KindCase].
      */
     suspend fun readFooter(): ParquetFooter
 
@@ -419,14 +422,7 @@ class ParquetStorageClient(
       withContext(parquetContext) {
         val metadata = readFooterFileMetaData(path)
         val schema = ParquetMetadataConverter().fromParquetMetadata(metadata).fileMetaData.schema
-        ParquetFooter(
-          keyValueMetadata = metadata.toKeyValueMetadata(),
-          nullableColumns =
-            schema.fields
-              .filter { it.isRepetition(Type.Repetition.OPTIONAL) }
-              .map { it.name }
-              .toSet(),
-        )
+        ParquetFooter(metadata.toKeyValueMetadata(), schema)
       }
 
     override suspend fun readSchema(): Map<String, ParquetValue.KindCase> =

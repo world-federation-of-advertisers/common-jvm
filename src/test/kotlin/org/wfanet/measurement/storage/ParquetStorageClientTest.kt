@@ -665,7 +665,7 @@ class ParquetStorageClientTest {
   }
 
   @Test
-  fun `readFooter distinguishes required and nullable columns without decoding values`(): Unit =
+  fun `readFooter preserves declared types and nullability without decoding values`(): Unit =
     runBlocking {
       val schema =
         MessageTypeParser.parseMessageType(
@@ -673,6 +673,7 @@ class ParquetStorageClientTest {
           message Row {
             required binary required_id (STRING);
             optional int64 optional_id;
+            optional int32 amount (DECIMAL(9,2));
           }
           """
             .trimIndent()
@@ -689,7 +690,8 @@ class ParquetStorageClientTest {
       val footer = newClient().getBlob(key)!!.readFooter()
 
       assertThat(footer.keyValueMetadata).containsEntry("date", "2026-06-30")
-      assertThat(footer.nullableColumns).containsExactly("optional_id")
+      assertThat(footer.schema).isEqualTo(schema)
+      assertThat(footer.nullableColumns).containsExactly("optional_id", "amount")
     }
 
   // ===== PME paths (native parquet-mr key tools, bridged to Tink) =====
