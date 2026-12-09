@@ -664,6 +664,36 @@ class ParquetStorageClientTest {
     assertThat(outRows.last()).containsExactly("n", 199L, "s", "row-199")
   }
 
+  @Test
+  fun `readFooter preserves declared types and nullability without decoding values`(): Unit =
+    runBlocking {
+      val schema =
+        MessageTypeParser.parseMessageType(
+          """
+          message Row {
+            required binary required_id (STRING);
+            optional int64 optional_id;
+            optional int32 amount (DECIMAL(9,2));
+          }
+          """
+            .trimIndent()
+        )
+      val key =
+        writeParquetBlob(
+          "footer.parquet",
+          schema,
+          listOf(groupOf(schema) { add("required_id", "") }),
+          null,
+          mapOf("date" to "2026-06-30"),
+          null,
+        )
+      val footer = newClient().readFooter(key)
+
+      assertThat(footer.keyValueMetadata).containsEntry("date", "2026-06-30")
+      assertThat(footer.schema).isEqualTo(schema)
+      assertThat(footer.nullableColumns).containsExactly("optional_id", "amount")
+    }
+
   // ===== PME paths (native parquet-mr key tools, bridged to Tink) =====
 
   @Test
@@ -722,7 +752,10 @@ class ParquetStorageClientTest {
     newEncryptingClient(conf, fakeKms(kekUri)).writeBlob("enc.parquet", flowOf(encRow()))
 
     // Plaintext footer stays readable without keys.
-    assertThat(newClient().getBlob("enc.parquet")!!.readKeyValueMetadata()).isNotNull()
+    val client = newClient()
+    val blob = client.getBlob("enc.parquet")!!
+    assertThat(blob.readKeyValueMetadata()).isNotNull()
+    assertThat(client.readFooter("enc.parquet").nullableColumns).containsExactly("id", "name")
   }
 
   @Test
@@ -851,7 +884,9 @@ class ParquetStorageClientTest {
           null,
         )
 
-      assertFailsWith<IllegalStateException> { newClient().getBlob(key)!!.readKeyValueMetadata() }
+      val client = newClient()
+      assertFailsWith<IllegalStateException> { client.getBlob(key)!!.readKeyValueMetadata() }
+      assertFailsWith<IllegalStateException> { client.readFooter(key) }
     }
 
   // ===== Helpers =====

@@ -43,6 +43,7 @@ import org.apache.hadoop.fs.FileSystem
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.format.FileMetaData
 import org.apache.parquet.format.Util
 import org.apache.parquet.format.converter.ParquetMetadataConverter
 import org.apache.parquet.hadoop.ParquetFileWriter
@@ -190,6 +191,14 @@ class ParquetStorageClient(
   // Base URI for relativizing listed paths back to blob keys; computed once
   // (must end in "/" for URI.relativize to treat it as a directory).
   private val rootUri: URI = URI.create(qualifiedRoot.toUri().toString().trimEnd('/') + "/")
+
+  /** File-level metadata and the declared Parquet schema, including logical annotations. */
+  data class ParquetFooter(val keyValueMetadata: Map<String, String>, val schema: MessageType) {
+    /** The names of top-level columns declared OPTIONAL. */
+    val nullableColumns: Set<String>
+      get() =
+        schema.fields.filter { it.isRepetition(Type.Repetition.OPTIONAL) }.map { it.name }.toSet()
+  }
 
   /** A [StorageClient.Blob] that exposes parquet-aware reads. */
   interface ParquetBlob : StorageClient.Blob {
@@ -339,6 +348,19 @@ class ParquetStorageClient(
     }
   }
 
+  /**
+   * Reads the key-value metadata and declared schema of [blobKey] in one footer read. The schema
+   * distinguishes logical types that [ParquetBlob.readRows] maps to the same
+   * [ParquetValue.KindCase]. Works without decryption keys for files with plaintext footers. Throws
+   * [IllegalStateException] for files with encrypted footers.
+   */
+  suspend fun readFooter(blobKey: String): ParquetFooter =
+    withContext(parquetContext) {
+      val metadata = readFooterFileMetaData(resolvePath(blobKey))
+      val schema = ParquetMetadataConverter().fromParquetMetadata(metadata).fileMetaData.schema
+      ParquetFooter(metadata.toKeyValueMetadata(), schema)
+    }
+
   override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> =
     channelFlow {
         // Scope the server-side listing to the prefix's directory part so the GCS
@@ -400,7 +422,7 @@ class ParquetStorageClient(
     }
 
     override suspend fun readKeyValueMetadata(): Map<String, String> =
-      withContext(parquetContext) { readFooterKeyValueMetadata(path) }
+      withContext(parquetContext) { readFooterFileMetaData(path).toKeyValueMetadata() }
 
     override suspend fun readSchema(): Map<String, ParquetValue.KindCase> =
       withContext(parquetContext) { readFooterSchema(path) }
@@ -756,7 +778,7 @@ class ParquetStorageClient(
    * PME `ENCRYPTED_FOOTER`, which we explicitly REJECT: that mode stores a `FileCryptoMetaData`
    * thrift followed by the encrypted `FileMetaData`, so the parse would hit ciphertext.
    */
-  private fun readFooterFileMetaData(path: Path): org.apache.parquet.format.FileMetaData {
+  private fun readFooterFileMetaData(path: Path): FileMetaData {
     val inputFile = HadoopInputFile.fromPath(path, conf)
     val fileLen = inputFile.length
     require(fileLen >= MIN_PARQUET_FILE_SIZE) {
@@ -797,8 +819,8 @@ class ParquetStorageClient(
    * The footer's key-value metadata (the inverse of [writeBlob]'s `keyValueMetadata`). Empty when
    * the file carries none.
    */
-  private fun readFooterKeyValueMetadata(path: Path): Map<String, String> {
-    val kv = readFooterFileMetaData(path).key_value_metadata ?: return emptyMap()
+  private fun FileMetaData.toKeyValueMetadata(): Map<String, String> {
+    val kv = key_value_metadata ?: return emptyMap()
     return kv.associate { it.key to (it.value ?: "") }
   }
 
