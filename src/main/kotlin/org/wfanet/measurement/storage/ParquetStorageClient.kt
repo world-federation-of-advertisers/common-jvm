@@ -239,13 +239,6 @@ class ParquetStorageClient(
     suspend fun readKeyValueMetadata(): Map<String, String>
 
     /**
-     * Reads key-value metadata and the declared schema in one footer read. Works without decrypting
-     * columns when the file uses a plaintext footer. Callers can inspect the schema to distinguish
-     * logical types that [readRows] maps to the same [ParquetValue.KindCase].
-     */
-    suspend fun readFooter(): ParquetFooter
-
-    /**
      * The file's parquet schema as a map of column name to the [ParquetValue.KindCase] that
      * [readRows] yields for that column (same parquet-type -> kind mapping documented on
      * [readRows]). Read directly from the footer's schema — no row values are decoded — so it
@@ -355,6 +348,19 @@ class ParquetStorageClient(
     }
   }
 
+  /**
+   * Reads the key-value metadata and declared schema of [blobKey] in one footer read. The schema
+   * distinguishes logical types that [ParquetBlob.readRows] maps to the same
+   * [ParquetValue.KindCase]. Works without decryption keys for files with plaintext footers. Throws
+   * [IllegalStateException] for files with encrypted footers.
+   */
+  suspend fun readFooter(blobKey: String): ParquetFooter =
+    withContext(parquetContext) {
+      val metadata = readFooterFileMetaData(resolvePath(blobKey))
+      val schema = ParquetMetadataConverter().fromParquetMetadata(metadata).fileMetaData.schema
+      ParquetFooter(metadata.toKeyValueMetadata(), schema)
+    }
+
   override suspend fun listBlobs(prefix: String?): Flow<StorageClient.Blob> =
     channelFlow {
         // Scope the server-side listing to the prefix's directory part so the GCS
@@ -417,13 +423,6 @@ class ParquetStorageClient(
 
     override suspend fun readKeyValueMetadata(): Map<String, String> =
       withContext(parquetContext) { readFooterFileMetaData(path).toKeyValueMetadata() }
-
-    override suspend fun readFooter(): ParquetFooter =
-      withContext(parquetContext) {
-        val metadata = readFooterFileMetaData(path)
-        val schema = ParquetMetadataConverter().fromParquetMetadata(metadata).fileMetaData.schema
-        ParquetFooter(metadata.toKeyValueMetadata(), schema)
-      }
 
     override suspend fun readSchema(): Map<String, ParquetValue.KindCase> =
       withContext(parquetContext) { readFooterSchema(path) }
