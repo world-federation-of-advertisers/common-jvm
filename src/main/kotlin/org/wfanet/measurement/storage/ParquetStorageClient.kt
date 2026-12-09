@@ -43,6 +43,7 @@ import org.apache.hadoop.fs.FileSystem
 import org.apache.hadoop.fs.Path
 import org.apache.parquet.example.data.Group
 import org.apache.parquet.example.data.simple.SimpleGroupFactory
+import org.apache.parquet.format.FileMetaData
 import org.apache.parquet.format.Util
 import org.apache.parquet.format.converter.ParquetMetadataConverter
 import org.apache.parquet.hadoop.ParquetFileWriter
@@ -782,7 +783,7 @@ class ParquetStorageClient(
    * PME `ENCRYPTED_FOOTER`, which we explicitly REJECT: that mode stores a `FileCryptoMetaData`
    * thrift followed by the encrypted `FileMetaData`, so the parse would hit ciphertext.
    */
-  private fun readFooterFileMetaData(path: Path): org.apache.parquet.format.FileMetaData {
+  private fun readFooterFileMetaData(path: Path): FileMetaData {
     val inputFile = HadoopInputFile.fromPath(path, conf)
     val fileLen = inputFile.length
     require(fileLen >= MIN_PARQUET_FILE_SIZE) {
@@ -823,7 +824,7 @@ class ParquetStorageClient(
    * The footer's key-value metadata (the inverse of [writeBlob]'s `keyValueMetadata`). Empty when
    * the file carries none.
    */
-  private fun org.apache.parquet.format.FileMetaData.toKeyValueMetadata(): Map<String, String> {
+  private fun FileMetaData.toKeyValueMetadata(): Map<String, String> {
     val kv = key_value_metadata ?: return emptyMap()
     return kv.associate { it.key to (it.value ?: "") }
   }
